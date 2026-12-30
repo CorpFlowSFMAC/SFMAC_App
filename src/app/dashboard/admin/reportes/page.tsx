@@ -234,16 +234,26 @@ const FinancialScatterChart = ({ data }: { data: any[] }) => (
     </div>
 );
 
-// Helper to get pastel colors for gestoras
+// Helper to get pastel colors for gestoras dynamically
+const GESTORA_PASTEL_PALETTE = [
+    '#A7F3D0', // Verde menta pastel
+    '#BAE6FD', // Azul cielo suave pastel
+    '#DDD6FE', // Lavanda pastel
+    '#FDE68A', // Amarillo suave pastel
+    '#FBCFE8', // Rosa pastel
+    '#FED7AA', // Durazno pastel
+];
+
 const getPastelColor = (name: string) => {
     const lower = name.toLowerCase();
     if (lower.includes('francen') || lower.includes('valderrama')) {
         return '#A7F3D0'; // Verde menta pastel
     }
-    if (lower.includes('janeth') || lower.includes('portocarrero')) {
-        return '#BAE6FD'; // Azul cielo suave pastel
+    let hash = 0;
+    for (let i = 0; i < lower.length; i++) {
+        hash = (hash * 31 + lower.charCodeAt(i)) >>> 0;
     }
-    return '#E2E8F0'; // Default gray pastel
+    return GESTORA_PASTEL_PALETTE[hash % GESTORA_PASTEL_PALETTE.length];
 };
 
 // 🎯 Goal Target Card (Admin View)

@@ -21,6 +21,14 @@ async function getAuthToken(): Promise<string | null> {
     return session?.access_token || null;
 }
 
+async function safeParseJson(res: Response): Promise<Record<string, unknown>> {
+    try {
+        return (await res.json()) as Record<string, unknown>;
+    } catch {
+        return {};
+    }
+}
+
 export const perfilesAPI = {
     /**
      * Get all profiles (for Admin panel)
@@ -32,12 +40,12 @@ export const perfilesAPI = {
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;
         }
-        const res = await fetch('/api/admin/users', { 
+        const res = await fetch('/api/admin/users', {
             headers,
-            credentials: 'include'  // Send cookies for Azure AD auth
+            credentials: 'include',
         });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Error al obtener usuarios');
+        const json = await safeParseJson(res);
+        if (!res.ok) throw new Error(json.error || `Error al obtener usuarios (${res.status})`);
         return json.perfiles || [];
     },
 
@@ -112,11 +120,11 @@ export const perfilesAPI = {
         const res = await fetch('/api/admin/users', {
             method: 'PATCH',
             headers,
-            credentials: 'include',  // Send cookies for Azure AD auth
+            credentials: 'include',
             body: JSON.stringify({ userId, newRole })
         });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Error al actualizar rol');
+        const json = await safeParseJson(res);
+        if (!res.ok) throw new Error(json.error || `Error al actualizar rol (${res.status})`);
         return json.profile as Perfil;
     },
 

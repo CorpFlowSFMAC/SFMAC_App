@@ -3,7 +3,8 @@
 import React, { useState, useMemo } from "react";
 import {
     Shield, Users, Search, Loader2, CheckCircle2, XCircle,
-    UserCheck, Clock, Eye, ShieldOff, Info, UserPlus, Trash2, X, Mail
+    UserCheck, Clock, Eye, ShieldOff, Info, UserPlus, Trash2, X, Mail,
+    ArrowRightLeft, RefreshCw
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { perfilesAPI, type Perfil, type UserRole } from "@/lib/profiles-api";
@@ -84,6 +85,24 @@ async function getAuthToken(): Promise<string | null> {
     return session?.access_token || null;
 }
 
+async function safeParseJson(res: Response): Promise<Record<string, unknown>> {
+    try {
+        return (await res.json()) as Record<string, unknown>;
+    } catch {
+        return {};
+    }
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+    if (err instanceof Error && err.message) return err.message;
+    if (typeof err === "string" && err.trim()) return err;
+    if (err && typeof err === "object") {
+        const msg = (err as Record<string, unknown>).message || (err as Record<string, unknown>).error;
+        if (typeof msg === "string" && msg.trim()) return msg;
+    }
+    return fallback;
+}
+
 export default function UsuariosPage() {
     const queryClient = useQueryClient();
     const [toast, setToast] = useState<Toast | null>(null);
@@ -94,12 +113,20 @@ export default function UsuariosPage() {
     const [showInviteModal, setShowInviteModal] = useState(false);
     const [inviteEmail, setInviteEmail] = useState("");
     const [inviteNombre, setInviteNombre] = useState("");
-    const [inviteRol, setInviteRol] = useState<UserRole>("SIN_ACCESO");
+    const [inviteRol, setInviteRol] = useState<UserRole>("GESTORA");
+    const [inviteSendEmail, setInviteSendEmail] = useState(false);
     const [isInviting, setIsInviting] = useState(false);
 
     // ── Delete Confirmation State ──
     const [deleteTarget, setDeleteTarget] = useState<Perfil | null>(null);
     const [isDeleting, setIsDeleting] = useState(false);
+
+    // ── Gestora Transfer / Handover State ──
+    const [transferTarget, setTransferTarget] = useState<Perfil | null>(null);
+    const [transferToId, setTransferToId] = useState("");
+    const [transferIncludeTickets, setTransferIncludeTickets] = useState(true);
+    const [transferDeactivateFrom, setTransferDeactivateFrom] = useState(true);
+    const [isTransferring, setIsTransferring] = useState(false);
 
     // ── Quick Admin Modal State ──
     const [showQuickAdminModal, setShowQuickAdminModal] = useState(false);
@@ -124,22 +151,23 @@ export default function UsuariosPage() {
                     nombre_completo: quickAdminNombre.trim() || null,
                 }),
             });
-            const data = await res.json();
+            const data = await safeParseJson(res);
             if (!res.ok) throw new Error(data.error || "Error al crear admin.");
             showToast(`${quickAdminEmail} establecido como ADMIN.`, "success");
             setShowQuickAdminModal(false);
             setQuickAdminEmail("");
             setQuickAdminNombre("");
             queryClient.invalidateQueries({ queryKey: ["perfiles"] });
-        } catch (err: any) {
-            showToast(err.message || "Error al crear admin.", "error");
+            queryClient.invalidateQueries({ queryKey: ["gestoras"] });
+        } catch (err: unknown) {
+            showToast(getErrorMessage(err, "Error al crear admin."), "error");
         } finally {
             setIsCreatingAdmin(false);
         }
     };
 
     // ── Fetch Profiles ──
-    const { data: perfiles = [], isLoading } = useQuery<Perfil[]>({
+    const { data: perfiles = [], isLoading, isError, error: fetchError, refetch } = useQuery<Perfil[]>({
         queryKey: ["perfiles"],
         queryFn: () => perfilesAPI.getAll(),
     });
@@ -166,14 +194,15 @@ export default function UsuariosPage() {
         onSuccess: (_, { newRole }) => {
             showToast(`Rol actualizado a "${ROLE_CONFIG[newRole].label}"`, "success");
         },
-        onError: (error: any, _, context) => {
+        onError: (error: unknown, _, context) => {
             if (context?.previousPerfiles) {
                 queryClient.setQueryData(["perfiles"], context.previousPerfiles);
             }
-            showToast("Error al actualizar el rol: " + (error.message || "Intenta de nuevo"), "error");
+            showToast("Error al actualizar el rol: " + getErrorMessage(error, "Intenta de nuevo"), "error");
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: ["perfiles"] });
+            queryClient.invalidateQueries({ queryKey: ["gestoras"] });
         },
     });
 
@@ -202,10 +231,11 @@ export default function UsuariosPage() {
         sinAcceso: perfiles.filter((p) => p.rol === "SIN_ACCESO").length,
     }), [perfiles]);
 
-    // ── Invite Handler ──
+    // ── Invite / Create Handler ──
     const handleInvite = async () => {
-        if (!inviteEmail || !inviteEmail.includes("@")) {
-            showToast("Por favor ingresa un email válido.", "error");
+        const cleanEmail = inviteEmail.trim().toLowerCase();
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            showToast("Por favor ingresa un email corporativo válido.", "error");
             return;
         }
         setIsInviting(true);
@@ -220,23 +250,26 @@ export default function UsuariosPage() {
             const res = await fetch("/api/admin/users", {
                 method: "POST",
                 headers,
-                credentials: 'include',  // Send cookies for Azure AD auth
+                credentials: 'include',
                 body: JSON.stringify({
-                    email: inviteEmail.trim().toLowerCase(),
+                    email: cleanEmail,
                     nombre_completo: inviteNombre.trim() || null,
                     rol: inviteRol,
+                    sendEmailInvite: inviteSendEmail,
                 }),
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Error al invitar usuario.");
-            showToast(`Invitación enviada a ${inviteEmail}`, "success");
+            const data = await safeParseJson(res);
+            if (!res.ok) throw new Error(data.error || `Error al crear usuario (${res.status}).`);
+            showToast(data.message || `Usuario ${cleanEmail} creado correctamente.`, "success");
             setShowInviteModal(false);
             setInviteEmail("");
             setInviteNombre("");
-            setInviteRol("SIN_ACCESO");
+            setInviteRol("GESTORA");
+            setInviteSendEmail(false);
             queryClient.invalidateQueries({ queryKey: ["perfiles"] });
-        } catch (err: any) {
-            showToast(err.message || "Error al enviar la invitación.", "error");
+            queryClient.invalidateQueries({ queryKey: ["gestoras"] });
+        } catch (err: unknown) {
+            showToast(getErrorMessage(err, "Error al crear el usuario."), "error");
         } finally {
             setIsInviting(false);
         }
@@ -257,18 +290,65 @@ export default function UsuariosPage() {
             const res = await fetch("/api/admin/users", {
                 method: "DELETE",
                 headers,
-                credentials: 'include',  // Send cookies for Azure AD auth
+                credentials: 'include',
                 body: JSON.stringify({ userId: deleteTarget.id }),
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Error al eliminar usuario.");
+            const data = await safeParseJson(res);
+            if (!res.ok) throw new Error(data.error || `Error al eliminar usuario (${res.status}).`);
             showToast(`Usuario ${deleteTarget.email} eliminado correctamente.`, "success");
             setDeleteTarget(null);
             queryClient.invalidateQueries({ queryKey: ["perfiles"] });
-        } catch (err: any) {
-            showToast(err.message || "Error al eliminar el usuario.", "error");
+            queryClient.invalidateQueries({ queryKey: ["gestoras"] });
+        } catch (err: unknown) {
+            showToast(getErrorMessage(err, "Error al eliminar el usuario."), "error");
         } finally {
             setIsDeleting(false);
+        }
+    };
+
+    // ── Gestora Handover / Transfer Handler ──
+    const availableReplacementGestoras = useMemo(() => {
+        if (!transferTarget) return [];
+        return perfiles.filter((p) => p.rol === "GESTORA" && p.id !== transferTarget.id);
+    }, [perfiles, transferTarget]);
+
+    const handleTransfer = async () => {
+        if (!transferTarget || !transferToId) {
+            showToast("Selecciona la gestora de reemplazo.", "error");
+            return;
+        }
+        setIsTransferring(true);
+        try {
+            const token = await getAuthToken();
+            const headers: Record<string, string> = {
+                "Content-Type": "application/json",
+            };
+            if (token) {
+                headers["Authorization"] = `Bearer ${token}`;
+            }
+            const res = await fetch("/api/admin/users/transfer", {
+                method: "POST",
+                headers,
+                credentials: 'include',
+                body: JSON.stringify({
+                    fromUserId: transferTarget.id,
+                    toUserId: transferToId,
+                    includeOpenTickets: transferIncludeTickets,
+                    deactivateFromUser: transferDeactivateFrom,
+                }),
+            });
+            const data = await safeParseJson(res);
+            if (!res.ok) throw new Error(data.error || `Error al traspasar cartera (${res.status}).`);
+            showToast(data.message || "Cartera traspasada correctamente.", "success");
+            setTransferTarget(null);
+            setTransferToId("");
+            queryClient.invalidateQueries({ queryKey: ["perfiles"] });
+            queryClient.invalidateQueries({ queryKey: ["gestoras"] });
+            queryClient.invalidateQueries({ queryKey: ["tickets"] });
+        } catch (err: unknown) {
+            showToast(getErrorMessage(err, "Error al traspasar cartera."), "error");
+        } finally {
+            setIsTransferring(false);
         }
     };
 
@@ -362,6 +442,19 @@ export default function UsuariosPage() {
                     </div>
                 </div>
             </div>
+
+            {/* Error Banner */}
+            {isError && (
+                <div className={styles.errorBanner}>
+                    <span>
+                        Error al cargar usuarios: {getErrorMessage(fetchError, "Verifica tu sesión de administrador.")}
+                    </span>
+                    <button className={styles.modalCancelBtn} onClick={() => refetch()} style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", padding: "0.4rem 0.85rem" }}>
+                        <RefreshCw size={14} />
+                        Reintentar
+                    </button>
+                </div>
+            )}
 
             {/* Info Banner */}
             <div className={styles.infoBanner}>
@@ -483,17 +576,34 @@ export default function UsuariosPage() {
                                             </select>
                                         </td>
 
-                                        {/* Delete — ADMIN only */}
+                                        {/* Actions — ADMIN only */}
                                         {isAdmin && (
                                             <td style={{ textAlign: "center" }}>
-                                                <button
-                                                    className={styles.deleteButton}
-                                                    onClick={() => setDeleteTarget(perfil)}
-                                                    title={`Eliminar ${perfil.email}`}
-                                                    id={`btn-delete-user-${perfil.id}`}
-                                                >
-                                                    <Trash2 size={15} />
-                                                </button>
+                                                <div className={styles.actionsCell}>
+                                                    {perfil.rol === "GESTORA" && (
+                                                        <button
+                                                            className={styles.transferButton}
+                                                            onClick={() => {
+                                                                setTransferTarget(perfil);
+                                                                setTransferToId("");
+                                                                setTransferIncludeTickets(true);
+                                                                setTransferDeactivateFrom(true);
+                                                            }}
+                                                            title={`Traspasar cartera de ${perfil.nombre_completo || perfil.email}`}
+                                                            id={`btn-transfer-user-${perfil.id}`}
+                                                        >
+                                                            <ArrowRightLeft size={15} />
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        className={styles.deleteButton}
+                                                        onClick={() => setDeleteTarget(perfil)}
+                                                        title={`Eliminar ${perfil.email}`}
+                                                        id={`btn-delete-user-${perfil.id}`}
+                                                    >
+                                                        <Trash2 size={15} />
+                                                    </button>
+                                                </div>
                                             </td>
                                         )}
                                     </tr>
@@ -514,9 +624,9 @@ export default function UsuariosPage() {
                                     <UserPlus size={20} />
                                 </div>
                                 <div>
-                                    <h2 className={styles.modalTitle}>Invitar Nuevo Usuario</h2>
+                                    <h2 className={styles.modalTitle}>Registrar Nuevo Usuario</h2>
                                     <p className={styles.modalSubtitle}>
-                                        Se enviará un email de invitación al correo indicado
+                                        Quedará habilitado para ingresar con Microsoft Azure AD
                                     </p>
                                 </div>
                             </div>
@@ -555,6 +665,7 @@ export default function UsuariosPage() {
                                     placeholder="Nombre Apellido"
                                     value={inviteNombre}
                                     onChange={(e) => setInviteNombre(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === "Enter" && inviteEmail && !isInviting) handleInvite(); }}
                                     disabled={isInviting}
                                 />
                             </div>
@@ -571,12 +682,22 @@ export default function UsuariosPage() {
                                     onChange={(e) => setInviteRol(e.target.value as UserRole)}
                                     disabled={isInviting}
                                 >
-                                    <option value="SIN_ACCESO">⏳ Sin acceso (pendiente)</option>
-                                    <option value="ESPECTADOR">👁️ Espectador</option>
                                     <option value="GESTORA">✅ Gestor(a) Operativo(a)</option>
+                                    <option value="ESPECTADOR">👁️ Espectador</option>
                                     <option value="ADMIN">🛡️ Administrador</option>
+                                    <option value="SIN_ACCESO">⏳ Sin acceso (pendiente)</option>
                                 </select>
                             </div>
+
+                            <label className={styles.checkboxRow}>
+                                <input
+                                    type="checkbox"
+                                    checked={inviteSendEmail}
+                                    onChange={(e) => setInviteSendEmail(e.target.checked)}
+                                    disabled={isInviting}
+                                />
+                                <span>Intentar enviar email de invitación (opcional; no requerido para login con Microsoft Azure AD)</span>
+                            </label>
                         </div>
 
                         <div className={styles.modalFooter}>
@@ -594,9 +715,9 @@ export default function UsuariosPage() {
                                 disabled={isInviting || !inviteEmail}
                             >
                                 {isInviting ? (
-                                    <><Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />Enviando...</>
+                                    <><Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />Creando...</>
                                 ) : (
-                                    <><Mail size={15} />Enviar Invitación</>
+                                    <><UserPlus size={15} />Crear Usuario</>
                                 )}
                             </button>
                         </div>
@@ -747,6 +868,102 @@ export default function UsuariosPage() {
                                     <><Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />Eliminando...</>
                                 ) : (
                                     <><Trash2 size={15} />Sí, eliminar usuario</>
+                                )}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ── TRANSFER / HANDOVER MODAL ────────────────────────────────────── */}
+            {transferTarget && (
+                <div className={styles.modalOverlay} onClick={() => !isTransferring && setTransferTarget(null)}>
+                    <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+                        <div className={styles.modalHeader}>
+                            <div className={styles.modalHeaderLeft}>
+                                <div className={styles.modalIcon} style={{ background: "rgba(16, 185, 129, 0.15)", color: "#34D399" }}>
+                                    <ArrowRightLeft size={20} />
+                                </div>
+                                <div>
+                                    <h2 className={styles.modalTitle}>Traspasar Cartera de Gestora</h2>
+                                    <p className={styles.modalSubtitle}>
+                                        Reemplazar asignaciones de {transferTarget.nombre_completo || transferTarget.email}
+                                    </p>
+                                </div>
+                            </div>
+                            <button className={styles.modalClose} onClick={() => !isTransferring && setTransferTarget(null)}>
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className={styles.modalBody}>
+                            <div className={styles.formField}>
+                                <label className={styles.formLabel}>
+                                    <UserCheck size={14} />
+                                    Nueva Gestora de Reemplazo <span style={{ color: "#F87171" }}>*</span>
+                                </label>
+                                {availableReplacementGestoras.length === 0 ? (
+                                    <p style={{ fontSize: "0.85rem", color: "#FBBF24", margin: 0 }}>
+                                        Primero crea o asigna el rol &quot;Gestor(a) Operativo(a)&quot; a la nueva gestora para poder transferirle la cartera.
+                                    </p>
+                                ) : (
+                                    <select
+                                        id="transfer-to-select"
+                                        className={styles.formSelect}
+                                        value={transferToId}
+                                        onChange={(e) => setTransferToId(e.target.value)}
+                                        disabled={isTransferring}
+                                    >
+                                        <option value="">-- Seleccionar gestora --</option>
+                                        {availableReplacementGestoras.map((g) => (
+                                            <option key={g.id} value={g.id}>
+                                                {g.nombre_completo || g.email.split("@")[0]} ({g.email})
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
+                            </div>
+
+                            <label className={styles.checkboxRow}>
+                                <input
+                                    type="checkbox"
+                                    checked={transferIncludeTickets}
+                                    onChange={(e) => setTransferIncludeTickets(e.target.checked)}
+                                    disabled={isTransferring}
+                                />
+                                <span>Transferir también tickets abiertos/activos (mantiene historial de tickets finalizados)</span>
+                            </label>
+
+                            <label className={styles.checkboxRow}>
+                                <input
+                                    type="checkbox"
+                                    checked={transferDeactivateFrom}
+                                    onChange={(e) => setTransferDeactivateFrom(e.target.checked)}
+                                    disabled={isTransferring}
+                                />
+                                <span>Desactivar a {transferTarget.nombre_completo || transferTarget.email} (cambiar a &quot;Sin acceso&quot;)</span>
+                            </label>
+                        </div>
+
+                        <div className={styles.modalFooter}>
+                            <button
+                                className={styles.modalCancelBtn}
+                                onClick={() => !isTransferring && setTransferTarget(null)}
+                                disabled={isTransferring}
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                id="btn-confirm-transfer"
+                                className={styles.modalConfirmBtn}
+                                onClick={handleTransfer}
+                                disabled={isTransferring || !transferToId}
+                                style={{ background: "linear-gradient(135deg, #10B981, #059669)" }}
+                            >
+                                {isTransferring ? (
+                                    <><Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />Traspasando...</>
+                                ) : (
+                                    <><ArrowRightLeft size={15} />Traspasar Cartera</>
                                 )}
                             </button>
                         </div>
