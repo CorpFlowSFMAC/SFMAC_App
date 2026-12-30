@@ -80,6 +80,7 @@ export const normalizeTicket = (t: any) => {
     // aparecen como "aprobados" porque metadata.status_id tiene el estado viejo).
     const safeMetadata = { ...realMetadata };
     delete safeMetadata.status_id;
+    delete safeMetadata.gestora_id;
     delete safeMetadata.id;
     delete safeMetadata.labor_cost;
     delete safeMetadata.materials_cost;
@@ -93,6 +94,7 @@ export const normalizeTicket = (t: any) => {
         ...safeMetadata, // Spread de metadata SIN campos de columnas DB
         id: t.id, // Asegurar ID del nivel superior
         status_id: t.status_id, // Siempre usar el valor real de la columna
+        gestora_id: t.gestora_id ?? realMetadata.gestora_id ?? null, // Siempre usar el valor real de la columna
         estadoId: normalizeStateId(
             t.status_id || t.estadoId || realMetadata.estadoId || "nuevo"
         ),
