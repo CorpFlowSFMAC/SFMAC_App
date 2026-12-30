@@ -116,6 +116,16 @@ async function ensureGestoraId(supabase: SupabaseClient, perfilId: string, activ
     return created.id;
 }
 
+const FINAL_STATUS_IDS = new Set([
+    'ticket_cerrado',
+    'ticket_rechazado',
+    'ticket_cancelado',
+    'cerrado',
+    'finalizado',
+    'cancelado',
+    'rechazado',
+]);
+
 export async function POST(req: NextRequest) {
     try {
         const auth = await verifyAdmin(req);
@@ -128,6 +138,7 @@ export async function POST(req: NextRequest) {
             fromUserId,
             toUserId,
             includeOpenTickets = true,
+            includeClosedTickets = false,
             deactivateFromUser = true,
         } = body || {};
 
@@ -218,18 +229,32 @@ export async function POST(req: NextRequest) {
                 summary.branchAssignments = fromAssigns.length;
             }
 
-            // 5. Transfer open tickets (non-finalized)
-            if (includeOpenTickets) {
-                const { data: openTickets, error: ticketsErr } = await supabase
+            // 5. Transfer tickets (active and/or closed) using real `status_id` + `metadata`
+            if (includeOpenTickets || includeClosedTickets) {
+                const { data: candidateTickets, error: fetchTicketsErr } = await supabase
                     .from('tickets')
-                    .update({ gestora_id: toGestoraId })
-                    .eq('gestora_id', fromGestoraId)
-                    .not('estado', 'in', '("finalizado","cancelado","cerrado","rechazado")')
-                    .select('id');
-                if (ticketsErr) {
-                    console.warn('[TRANSFER GESTORA] Tickets transfer warning:', ticketsErr.message);
-                } else {
-                    summary.tickets = openTickets?.length || 0;
+                    .select('id, status_id, metadata')
+                    .eq('gestora_id', fromGestoraId);
+
+                if (fetchTicketsErr) throw fetchTicketsErr;
+
+                const ticketsToTransfer = (candidateTickets || []).filter((t: { id: string; status_id?: string | null; metadata?: Record<string, unknown> | null }) => {
+                    const sid = String(t.status_id || t.metadata?.estadoId || t.metadata?.status_id || '').toLowerCase();
+                    const isFinal = FINAL_STATUS_IDS.has(sid);
+                    if (isFinal) return Boolean(includeClosedTickets);
+                    return Boolean(includeOpenTickets);
+                });
+
+                for (const t of ticketsToTransfer) {
+                    const nextMetadata = t.metadata && typeof t.metadata === 'object'
+                        ? { ...t.metadata, gestora_id: toGestoraId }
+                        : { gestora_id: toGestoraId };
+                    const { error: updErr } = await supabase
+                        .from('tickets')
+                        .update({ gestora_id: toGestoraId, metadata: nextMetadata })
+                        .eq('id', t.id);
+                    if (updErr) throw updErr;
+                    summary.tickets += 1;
                 }
             }
 

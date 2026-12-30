@@ -125,6 +125,7 @@ export default function UsuariosPage() {
     const [transferTarget, setTransferTarget] = useState<Perfil | null>(null);
     const [transferToId, setTransferToId] = useState("");
     const [transferIncludeTickets, setTransferIncludeTickets] = useState(true);
+    const [transferIncludeClosedTickets, setTransferIncludeClosedTickets] = useState(false);
     const [transferDeactivateFrom, setTransferDeactivateFrom] = useState(true);
     const [isTransferring, setIsTransferring] = useState(false);
 
@@ -334,6 +335,7 @@ export default function UsuariosPage() {
                     fromUserId: transferTarget.id,
                     toUserId: transferToId,
                     includeOpenTickets: transferIncludeTickets,
+                    includeClosedTickets: transferIncludeClosedTickets,
                     deactivateFromUser: transferDeactivateFrom,
                 }),
             });
@@ -580,13 +582,14 @@ export default function UsuariosPage() {
                                         {isAdmin && (
                                             <td style={{ textAlign: "center" }}>
                                                 <div className={styles.actionsCell}>
-                                                    {perfil.rol === "GESTORA" && (
+                                                    {(perfil.rol === "GESTORA" || perfil.rol === "SIN_ACCESO") && (
                                                         <button
                                                             className={styles.transferButton}
                                                             onClick={() => {
                                                                 setTransferTarget(perfil);
                                                                 setTransferToId("");
                                                                 setTransferIncludeTickets(true);
+                                                                setTransferIncludeClosedTickets(false);
                                                                 setTransferDeactivateFrom(true);
                                                             }}
                                                             title={`Traspasar cartera de ${perfil.nombre_completo || perfil.email}`}
@@ -931,7 +934,17 @@ export default function UsuariosPage() {
                                     onChange={(e) => setTransferIncludeTickets(e.target.checked)}
                                     disabled={isTransferring}
                                 />
-                                <span>Transferir también tickets abiertos/activos (mantiene historial de tickets finalizados)</span>
+                                <span>Transferir tickets abiertos/activos a la nueva gestora</span>
+                            </label>
+
+                            <label className={styles.checkboxRow}>
+                                <input
+                                    type="checkbox"
+                                    checked={transferIncludeClosedTickets}
+                                    onChange={(e) => setTransferIncludeClosedTickets(e.target.checked)}
+                                    disabled={isTransferring}
+                                />
+                                <span>Transferir también tickets cerrados/históricos (para ver historial completo)</span>
                             </label>
 
                             <label className={styles.checkboxRow}>
