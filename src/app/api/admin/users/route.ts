@@ -7,7 +7,6 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { randomUUID } from 'crypto';
 import { getSupabaseUrl, getSupabaseServiceKey } from '@/lib/supabase-config';
 
 const VALID_ROLES = ['ADMIN', 'GESTORA', 'ESPECTADOR', 'SIN_ACCESO'] as const;
@@ -208,7 +207,7 @@ export async function POST(req: NextRequest) {
             );
         }
 
-        // Optional best-effort Supabase Auth invite (does NOT block creation when using Azure AD / no SMTP)
+        // Create or find user in auth.users (required by perfiles_id_fkey FK)
         let newUserId: string | null = null;
         let emailSent = false;
 
@@ -222,15 +221,38 @@ export async function POST(req: NextRequest) {
                     newUserId = inviteData.user.id;
                     emailSent = true;
                 } else if (inviteError) {
-                    console.warn('[RBAC] inviteUserByEmail fallback to direct profile:', formatErrorMessage(inviteError));
+                    console.warn('[RBAC] inviteUserByEmail fallback to createUser:', formatErrorMessage(inviteError));
                 }
             } catch (inviteEx) {
-                console.warn('[RBAC] inviteUserByEmail exception, creating profile directly:', formatErrorMessage(inviteEx));
+                console.warn('[RBAC] inviteUserByEmail exception, falling back to createUser:', formatErrorMessage(inviteEx));
             }
         }
 
         if (!newUserId) {
-            newUserId = randomUUID();
+            const { data: createdAuth, error: createAuthError } = await supabase.auth.admin.createUser({
+                email: normalizedEmail,
+                email_confirm: true,
+                user_metadata: { nombre_completo: nombreCompleto, rol },
+            });
+
+            if (!createAuthError && createdAuth?.user?.id) {
+                newUserId = createdAuth.user.id;
+            } else {
+                const errMsg = formatErrorMessage(createAuthError, '');
+                // If user already exists in auth.users (e.g. from an earlier partial attempt), find their ID
+                if (errMsg.toLowerCase().includes('already') || errMsg.toLowerCase().includes('registered') || errMsg.toLowerCase().includes('exists')) {
+                    const { data: listData } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
+                    const existingAuthUser = listData?.users?.find(
+                        (u) => u.email?.toLowerCase().trim() === normalizedEmail
+                    );
+                    if (existingAuthUser?.id) {
+                        newUserId = existingAuthUser.id;
+                    }
+                }
+                if (!newUserId) {
+                    throw new Error(errMsg || 'No se pudo crear el usuario en Auth.');
+                }
+            }
         }
 
         const { data: insertedPerfil, error: insertError } = await supabase
@@ -242,7 +264,7 @@ export async function POST(req: NextRequest) {
                     nombre_completo: nombreCompleto,
                     rol,
                 },
-                { onConflict: 'email' }
+                { onConflict: 'id' }
             )
             .select()
             .single();
